@@ -1,7 +1,7 @@
 """
 Main file  loop_v1606.py
 *********************************
-This file reads the parameters in and calls functions to process and average raw data
+This file reads the parameters and calls functions to process and average raw data
 
     Args:
       ceiloparameters.txt (input file):  Backscattering matrix.
