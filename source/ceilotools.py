@@ -16,6 +16,7 @@ import math
 import os
 from wavelets import *
 import datetime
+from ipf import fit_ipf_profile
 ###########################################################################################################
 def histogram(x,N):
 	ntot=len(x)
@@ -374,12 +375,13 @@ def ipmthd(vec,lowlm,z):
 	newmlh=np.argmin(ipm)
 	mlh=z[newmlh+lowlm]
 	return mlh
-def algmlh(allprf,method,mlh,i,z,tarr,t,uplim):
+def algmlh(allprf, method, mlh, i, z, tarr, t, uplim, *, lowlim=10):
 	r"""
 
 	Algorithms used for Mixed-layer Height determination.This script computes the mlh through an iterative approach and calls the relevant method.
 
-    A combined approach, named C2, due to the fact that it was the second version of a Combined algorithm uses both the gradient method and the wavelet method to find the boundary layer top. This was the algorithm used in :cite:`jlgf2018`.
+    C2 uses the original repository implementation, combining an adjacent-gate
+    gradient with a Haar fallback near the floor or after rises over 200 m.
 
 	**Parameters**
 
@@ -397,8 +399,12 @@ def algmlh(allprf,method,mlh,i,z,tarr,t,uplim):
 		Height-array usually length 500, start=10, end=5000, t_step=10 [m]
 	**t** : `numpy.narray-float`
 	    Time float of this specific computation.
-	**uplim** : `string`
-	    Upper-limit of maximum MLH possible.
+	**uplim** : int
+	    Legacy upper gate limit. Use 150 for 1500 m on the Singapore grid.
+	**lowlim** : int
+	    C2 legacy lower gate setting. With 10, the Haar search starts at
+	    100 m and the first gradient is evaluated at z[10] (110 m) on
+	    the Singapore grid.
 
 	:rtype: mlh: float
 
@@ -411,7 +417,8 @@ def algmlh(allprf,method,mlh,i,z,tarr,t,uplim):
 
 	"""
 	jk=i
-	lowlim=20
+	if method != 'C2':
+		lowlim=10
 	uplim=uplim
 #	if t <8. and t >4.:
 #		uplim=90
@@ -442,11 +449,9 @@ def algmlh(allprf,method,mlh,i,z,tarr,t,uplim):
 		a2=20
 		fi=5
 		nn=2
-	if method == 'Gradient' or method == 'Composite 1' or method =='C2':
+	if method in ('Gradient', 'Composite 1', 'C2'):
 		imin=np.argmin(vec)
 		mlh[jk]=z[imin+(lowlm)]
-		#if method=='C2':
-		#	print t,mlh[jk]
 	elif method == 'Ipm':
 		mlh[jk]=ipmthd(vec,lowlm,z)
 	elif method == 'WT':
@@ -485,130 +490,57 @@ def algmlh(allprf,method,mlh,i,z,tarr,t,uplim):
 
 			#print 'Anterior, Final ',mlh[jk-1], mlh[jk]
 	elif method == 'C2':
-		#print mlh[jk]
 		if mlh[jk]<=(lowlim*10+50) or (jk>1 and mlh[jk] - mlh[jk-1] > 200):
-			a=120/a1
 			bot,newmlh,top=haarcovtransfm(allprf,z,jk,'Auto',fi,t,uplim*10*nn,lowlim*10)
-		#	print t, mlh[jk],newmlh
 			if newmlh -mlh[jk-1] > 200:
 				upper=uplim*10*nn
 				while upper - newmlh < 500. and upper > 2500.:
 					upper=upper-100
 					bot,newmlh,top=haarcovtransfm(allprf,z,jk,'Auto',fi,t,upper,lowlim*10)
-					#print newmlh
 			if mlh[jk]>(lowlim*10+50) or newmlh<=(lowlim*10+50):
 				mlh[jk]=(newmlh+mlh[jk])/2.
 			else:
 				mlh[jk]=newmlh
 
-		#	print 'MLH FINAL  :::',mlh[jk]
-			#print 'Anterior, Final ',mlh[jk-1], mlh[jk]
-	#print 'FINAL', mlh[jk]
+	elif method == "IPF":
+	     mlh[jk] = fit_ipf_profile(allprf[:, jk], z, zmin=100, zmax=z[uplim - 1])
 	return mlh[jk]
-def cloudfilter(allprf,tarr,z,datestring):
-	r"""
-	Cloud filter
+def cloudfilter(allprf, tarr, z, datestring, *, profile_variance,
+                zmin=200, zmax=4000):
+    """Flag profiles with a pixel above the variance-weighted Eq. (1) threshold.
 
-	This function computes the cloud filter equations described in [Teschke (2008),Garcia-Franco (2017), Garcia-Franco et.al. (2018)]
+    Supply one instrument variance per backscatter column. The default height
+    limits in metres follow the Ceilo screening window. Pass the profiles for
+    the entire chosen statistical window together. Times are in decimal hours.
+    Flags are 1 for a threshold exceedance and 0 otherwise. Missing pixels
+    are omitted from the statistic and cannot trigger a flag.
+    """
+    signal = np.asarray(allprf, dtype=float)
+    height = np.asarray(z, dtype=float)
+    time = np.asarray(tarr, dtype=float)
+    variance = np.asarray(profile_variance, dtype=float)
+    if height.ndim != 1 or time.ndim != 1 or signal.shape != (height.size, time.size):
+        raise ValueError("backscatter must have shape (len(z), len(tarr))")
+    if variance.shape != time.shape:
+        raise ValueError("supply one instrument variance per profile")
 
+    region = signal[(height >= zmin) & (height <= zmax)]
+    has_data = np.any(np.isfinite(region), axis=0)
+    if np.any(has_data & (~np.isfinite(variance) | (variance < 0))):
+        raise ValueError("profiles with backscatter require finite, nonnegative variance")
+    weighted = region * variance
+    finite = np.isfinite(weighted)
+    pixels = weighted[finite]
+    if pixels.size < 2:
+        raise ValueError("the cloud-screening window needs at least two finite pixels")
 
+    threshold = pixels.mean() + 3 * pixels.std(ddof=1)
+    cloudy = np.any(finite & (weighted > threshold), axis=0)
+    day = datetime.datetime.strptime(datestring, "%Y%m%d")
+    times = [day + datetime.timedelta(minutes=round(float(hour) * 60))
+             for hour in time[cloudy]]
+    return times, cloudy.astype(int).tolist()
 
-	**Parameters**
-
-	**allprf**: `np.nadarray`
-	    backscattering matrix
-	**tarr** : `np.array`
-	    Time-array, usually decimal hours.
-	**z** : `np.array`
-		Height-array usually length 500, start=10, end=5000, t_step=10 [m]
-	**datestring** : `string`
-		String for date, typically %Y%m%d, e.g., 20160305
-
-	:rtype: datetimearray, flag vector: temps returns all datetimes where cloud or precipitation
-	has been found, flag vector is a numpy array with the dimensions of tarr where clouds are depicted
-	as 1 and clear-sky conditions as 0.
-
-
-	**Statistical filter**
-
-	.. math:: \beta_\sigma (z,t)=B(z,t)\sigma(t)
-	.. math:: \mu=\frac{1}{N_zN_t}\sum_z\sum_t\beta_\sigma(z,t)
-	.. math:: \sum=\frac{1}{N_zN_t-1}\sum_z\sum_t[\beta_\sigma(z,t)-\mu]^2.
-	.. math:: B_N=\mu+3\sqrt{\sum}
-
-	* :math:`B(z,t)` Backscattering matrix
-	* :math:`\sigma(t)` Variance over time $t$.
-	* :math:`\mu` Global mean of \beta_\sigma(z,t)
-	* :math:`\sum` Global variance of \beta_\sigma(z,t)
-	* :math:`z_{max}` Maximum integration level [m]
-	* :math:`B_N` Threshold for determining cloud or no cloud, function of both global mean and variance.
-
-	`B_N` defines the threshold value used for determining whether or not a profile at time `t` presents
-	cloud and precipiation or not. If B(z,t)>B_N then cloud and precipitation are present. Else, clear-sky conditions
-	are considered.
-	"""
-	thrs=1750.0
-	day=datestring
-	dia=int(day[6:8])
-	year=int(day[0:4])
-	mes=int(day[4:6])
-	zi=np.where(z==200.)
-	zi=zi[0]
-	zmax=np.where(z==4000.)
-	zmax=zmax[0]
-	#print zi,zmax
-	a=allprf[zi:zmax,:]
-	nbs=[]
-	tmps=[]
-	sigma_t=np.sigma(tarr)
-	count=len(tarr)*len(z[zi:zmax])
-	sumi=0
-	for i,t in enumerate(tarr):
-
-		for j,z1 in enumerate(z[zi:zmax]):
-			try:
-				sumi=sumi+a[j+zi,i]
-			except IndexError:
-	#			print fl
-				continue
-	mu=sumi/count
-	deviat=0
-	for i,t in enumerate(tarr):
-		for j,z1 in enumerate(z[zi:zmax]):
-			try:
-
-				deviat=deviat+((a[j+zi,i]-mu)**2)
-			except IndexError:
-				continue
-
-	sigma=deviat/(count-1)
-	ec=mu+(3*np.sqrt(sigma))
-#	print 'media','sigma','3','s'
-#	print mu,sigma,three,two
-	#if ec > 1400:
-	#	print fl, ec
-
-	for i,t in enumerate(tarr):
-		cloud=False
-		for j,z1 in enumerate(z[zi:zmax]):
-			try:
-				if a[j+zi,i]>ec or a[j+zi,i]>thrs:
-					horas=int(math.floor(t))
-					minutos=int(round((t-horas)*60,-1))
-					tim=datetime.datetime(year,mes,dia,horas,minutos)
-					tmps.append(tim)
-					#nbs.append(1)
-					cloud=True
-					break
-			except IndexError:
-				continue
-		if cloud:
-			nbs.append(1)
-		else:
-			nbs.append(0)
-#	print tmps
-#	print nbs
-	return tmps,nbs
 
 ##########################################################################################
 ###LECTURA ESTANDAR DE PERFILES DE RETRODISPERSION

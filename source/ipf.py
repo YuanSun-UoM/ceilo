@@ -58,6 +58,7 @@ import numpy as np
 import math
 import matplotlib.pyplot as plt
 from scipy.special import erf
+from scipy.optimize import curve_fit
 import os,sys,glob
 # Define idealized profile function method, inputs are backscattering matrix, height (z) and time (t) arrays.
 def ipf(allprf,z,t):
@@ -109,3 +110,40 @@ def ipf(allprf,z,t):
 		if mlh[i]<201 or mlh[i]>4300:
 			mlh[i]=np.nan
 	return mlh			
+
+def idealized_profile(z, Bm, Bu, rm, s):
+    return (Bm + Bu) / 2 - (Bm - Bu) / 2 * erf((z - rm) / s)
+
+def fit_ipf_profile(profile, z, zmin=100, zmax=1500):
+    z = np.asarray(z, dtype=float)
+    profile = np.asarray(profile, dtype=float)
+
+    # Include data above zmax to constrain the upper backscatter level.
+    good = np.isfinite(profile) & np.isfinite(z) & (z <= zmax + 500)
+    zz, yy = z[good], profile[good]
+    if len(zz) < 20 or zz.max() <= zmax:
+        return np.nan
+
+    candidate = (zz >= zmin) & (zz <= zmax)
+    if candidate.sum() < 3:
+        return np.nan
+
+    n = max(3, len(zz) // 5)
+    Bm0 = np.median(yy[:n])
+    Bu0 = np.median(yy[-n:])
+    rm0 = zz[candidate][np.argmin(np.gradient(yy, zz)[candidate])]
+
+    try:
+        (Bm, Bu, rm, s), _ = curve_fit(
+            idealized_profile, zz, yy,
+            p0=(Bm0, Bu0, rm0, 100),
+            bounds=(
+                (-np.inf, -np.inf, zmin, 20),
+                ( np.inf,  np.inf, zmax, 500),
+            ),
+            maxfev=10000,
+        )
+    except (RuntimeError, ValueError):
+        return np.nan
+
+    return rm if Bm > Bu else np.nan
