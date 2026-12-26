@@ -488,8 +488,9 @@ def algmlh(
                     mlh[i] = (newmlh + mlh[i]) / 2
                 else:
                     mlh[i] = newmlh
+
     return mlh[i]
-	
+
 def cloudfilter(allprf, tarr, z, datestring, *, profile_variance,
                 zmin=200, zmax=4000):
     """Flag profiles with a pixel above the variance-weighted Eq. (1) threshold.
