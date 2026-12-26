@@ -375,136 +375,121 @@ def ipmthd(vec,lowlm,z):
 	newmlh=np.argmin(ipm)
 	mlh=z[newmlh+lowlm]
 	return mlh
-def algmlh(allprf, method, mlh, i, z, tarr, t, uplim, *, lowlim=10):
-	r"""
+def algmlh(
+    allprf, method, mlh, i, z, tarr, t, uplim, *, lowlim=10
+):
+    """
+    Estimate MLH for time index i.
 
-	Algorithms used for Mixed-layer Height determination.This script computes the mlh through an iterative approach and calls the relevant method.
+    allprf : array, shape (range, time)
+    z : strictly increasing range-gate heights in metres
+    lowlim : first included range-gate index (zero-based)
+    uplim : last included range-gate index (zero-based)
 
-    C2 uses the original repository implementation, combining an adjacent-gate
-    gradient with a Haar fallback near the floor or after rises over 200 m.
+    Supported methods: Gradient, WT, C2, IPF.
+    """
+    z = np.asarray(z, dtype=float)
+    allprf = np.asarray(allprf)
 
-	**Parameters**
+    if z.ndim != 1 or not np.all(np.isfinite(z)):
+        raise ValueError("z must be a finite, one-dimensional array")
 
-	**allprf**: `np.nadarray`
-	    backscattering matrix
-    **method**: `string`
-	    String calling a MLH determination method, either of the following strings are accepted: 'WT', 'Gradient', 'IPM', 'C2'.
-	**tarr** : `np.array`
-	    Time-array, usually decimal hours.
-	**mlh** : `numpy.nadarray`
-	    Mixed-layer height array, usually len(mlh)=144.
-    **i** : `int`
-  	   Integer of current time-step. Ranging from 0-143.
-	**z** : `np.array`
-		Height-array usually length 500, start=10, end=5000, t_step=10 [m]
-	**t** : `numpy.narray-float`
-	    Time float of this specific computation.
-	**uplim** : int
-	    Legacy upper gate limit. Use 150 for 1500 m on the Singapore grid.
-	**lowlim** : int
-	    C2 legacy lower gate setting. With 10, the Haar search starts at
-	    100 m and the first gradient is evaluated at z[10] (110 m) on
-	    the Singapore grid.
+    if not np.all(np.diff(z) > 0):
+        raise ValueError("z must be strictly increasing")
 
-	:rtype: mlh: float
+    if allprf.ndim != 2 or allprf.shape[0] != len(z):
+        raise ValueError("allprf must have shape (len(z), n_times)")
 
-    .. note::
-    	**See Also functions to estimate and write mlh**
+    if not isinstance(lowlim, (int, np.integer)) or not isinstance(
+        uplim, (int, np.integer)
+    ):
+        raise TypeError("lowlim and uplim must be integer gate indices")
 
-        :meth:`writemlh`
-        :meth:`ipf`
-        :meth:`wavelets`
+    if not 0 <= lowlim < uplim < len(z):
+        raise ValueError("Require 0 <= lowlim < uplim < len(z)")
 
-	"""
-	jk=i
-	if method != 'C2':
-		lowlim=10
-	uplim=uplim
-#	if t <8. and t >4.:
-#		uplim=90
-#	elif t<=4. or (t>=21. and t<=24.):
-#		uplim=120
-#	elif (t>=8. and t<12.) or (t>18. and t<21.):
-#		uplim=140
-#	elif (t>=12. and t<= 14.):
-#		uplim=150
-#	else:
-#		uplim=200
-	if len(z) > 255:
-#		uplm=2*uplim
-		#print uplim, lowlim,i
-		lowlm=lowlim
-		a1=2
-		a2=10
-		fi=a2
-		nn=1
-		try:
-			vec=allprf[lowlim+1:uplim+1,jk]-allprf[lowlim:uplim,jk]
-		except IndexError:
-			return
-	elif len(z) <=250:
-		lowlm=int(lowlim/2.)
-		vec=allprf[lowlm+1:uplim+1,jk]-allprf[lowlm:uplim,jk]
-		a1=1
-		a2=20
-		fi=5
-		nn=2
-	if method in ('Gradient', 'Composite 1', 'C2'):
-		imin=np.argmin(vec)
-		mlh[jk]=z[imin+(lowlm)]
-	elif method == 'Ipm':
-		mlh[jk]=ipmthd(vec,lowlm,z)
-	elif method == 'WT':
-		a=120/a1
+    if not 0 <= i < allprf.shape[1] or i >= len(mlh):
+        raise IndexError("i is outside the profile or MLH array")
 
-		bot,mlh[jk],top=haarcovtransfm(allprf,z,jk,'Auto',fi,t,uplim*10*nn,lowlim*10)
-	if method == 'Composite 1':
-		if mlh[jk]<=120 or (jk>1 and mlh[jk] - mlh[jk-1] > 1000) :
-			ipm=ipmthd(vec,lowlm,z)
-			if ipm<=120 or (jk>1 and ipm - mlh[jk-1] > 700):
-				#print '!!!! Valor anomalo en la hora', tarr[jk]
-				#print 'Gradiente =', mlh[jk]
-				#print 'Ipm = ', ipm
-				a=120/a1
-				b=range(100,4000,a2)
-				newmlh=haarcovtransfm(allprf,z,jk,a,b,fi)
-				bottom=120
-				low=100
-				while newmlh<= bottom:
-						low=low+fi
-						bottom=low
-						b=range(low,4000,a2)
-						newmlh=haarcovtransfm(allprf,z,jk,a,b,fi)
-						if bottom >= 1000:
-							break
-				if mlh[jk] >= 120:
-					mlh[jk]=np.sum(ipm+newmlh+mlh[jk])/3.
-				elif ipm - mlh[jk-1] < 1300:
-					mlh[jk]=np.sum(ipm+newmlh)/2.
-				else:
-					mlh[jk]=newmlh
+    if method not in ("Gradient", "WT", "C2", "IPF"):
+        raise ValueError(f"Unsupported method: {method}")
 
-				#print 'WT iterative =', newmlh
-			elif mlh[jk]>120:
-				mlh[jk]=(ipm+mlh[jk])/2.
+    zmin = float(z[lowlim])
+    zmax = float(z[uplim])
+    fi = float(np.median(np.diff(z[lowlim:uplim + 1])))
 
-			#print 'Anterior, Final ',mlh[jk-1], mlh[jk]
-	elif method == 'C2':
-		if mlh[jk]<=(lowlim*10+50) or (jk>1 and mlh[jk] - mlh[jk-1] > 200):
-			bot,newmlh,top=haarcovtransfm(allprf,z,jk,'Auto',fi,t,uplim*10*nn,lowlim*10)
-			if newmlh -mlh[jk-1] > 200:
-				upper=uplim*10*nn
-				while upper - newmlh < 500. and upper > 2500.:
-					upper=upper-100
-					bot,newmlh,top=haarcovtransfm(allprf,z,jk,'Auto',fi,t,upper,lowlim*10)
-			if mlh[jk]>(lowlim*10+50) or newmlh<=(lowlim*10+50):
-				mlh[jk]=(newmlh+mlh[jk])/2.
-			else:
-				mlh[jk]=newmlh
+    previous_available = i > 0 and np.isfinite(mlh[i - 1])
 
-	elif method == "IPF":
-	     mlh[jk] = fit_ipf_profile(allprf[:, jk], z, zmin=100, zmax=z[uplim - 1])
-	return mlh[jk]
+    def haar_height(upper):
+        lower_m = int(np.ceil(zmin))
+        upper_m = int(np.floor(upper))
+        step_m = max(1, int(round(fi)))
+
+        if upper_m <= lower_m:
+            return np.nan
+
+        _, height, _ = haarcovtransfm(
+            allprf, z, i, "Auto",
+            step_m, t, upper_m, lower_m,
+        )
+        return float(height)
+
+    # Initial adjacent-gate gradient estimate.
+    if method in ("Gradient", "C2"):
+        vec = (
+            allprf[lowlim + 1:uplim + 1, i]
+            - allprf[lowlim:uplim, i]
+        )
+
+        if not np.isfinite(vec).any():
+            mlh[i] = np.nan
+            return mlh[i]
+
+        # Ignore invalid adjacent-gate differences.
+        vec = np.where(np.isfinite(vec), vec, np.nan)
+        imin = np.nanargmin(vec)
+        mlh[i] = z[lowlim + imin]
+
+    if method == "WT":
+        mlh[i] = haar_height(zmax)
+
+    elif method == "IPF":
+        mlh[i] = fit_ipf_profile(
+            allprf[:, i],
+            z,
+            zmin=zmin,
+            zmax=zmax,
+        )
+
+    elif method == "C2":
+        near_floor = mlh[i] <= zmin + 50
+        sudden_rise = (
+            previous_available
+            and mlh[i] - mlh[i - 1] > 200
+        )
+
+        if near_floor or sudden_rise:
+            newmlh = haar_height(zmax)
+
+            if previous_available and newmlh - mlh[i - 1] > 200:
+                upper = zmax
+
+                while upper - newmlh < 500 and upper > 2500:
+                    next_upper = upper - 100
+
+                    if next_upper <= zmin:
+                        break
+
+                    upper = next_upper
+                    newmlh = haar_height(upper)
+
+            if np.isfinite(newmlh):
+                if mlh[i] > zmin + 50 or newmlh <= zmin + 50:
+                    mlh[i] = (newmlh + mlh[i]) / 2
+                else:
+                    mlh[i] = newmlh
+    return mlh[i]
+	
 def cloudfilter(allprf, tarr, z, datestring, *, profile_variance,
                 zmin=200, zmax=4000):
     """Flag profiles with a pixel above the variance-weighted Eq. (1) threshold.
